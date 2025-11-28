@@ -1,12 +1,12 @@
 use std::ops::Sub;
 
 use bevy_color::LinearRgba;
-use bevy_ecs::name::Name;
+use bevy_ecs::{entity::Entity, name::Name};
 use bevy_math::Vec3;
-use bevy_reflect::{attributes::CustomAttributes, PartialReflect};
+use bevy_reflect::{PartialReflect, attributes::CustomAttributes};
 use egui::{DragValue, Layout, RichText};
 
-use crate::{button_group::UiBuilderExt, show, Inspector};
+use crate::{Inspector, button_group::UiBuilderExt, show};
 
 impl Inspector for bevy_platform::time::Instant {
     fn ui(
@@ -56,6 +56,19 @@ impl Inspector for LinearRgba {
             return true;
         }
         ui.spacing_mut().interact_size.x = spacing.x;
+        false
+    }
+}
+
+impl Inspector for Entity {
+    fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        _: Option<&CustomAttributes>,
+        _id: egui::Id,
+        _: &bevy_reflect::TypeRegistry,
+    ) -> bool {
+        ui.label(format!("{}", self));
         false
     }
 }

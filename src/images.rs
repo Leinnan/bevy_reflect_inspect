@@ -3,7 +3,7 @@ use bevy_ecs::{
     query::With,
     system::{In, Query, Res, ResMut},
 };
-use bevy_egui::{EguiContext, PrimaryEguiContext};
+use bevy_egui::{EguiContext, EguiTextureHandle, PrimaryEguiContext};
 use bevy_image::{Image, TextureAtlasLayout};
 use bevy_math::URect;
 use bevy_platform::collections::HashMap;
@@ -15,11 +15,11 @@ use crate::image_texture_conversion;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TextureData(pub TextureId, pub Vec2);
 
-impl Into<SizedTexture> for TextureData {
-    fn into(self) -> SizedTexture {
+impl From<TextureData> for SizedTexture {
+    fn from(texture_data: TextureData) -> Self {
         SizedTexture {
-            id: self.0,
-            size: self.1,
+            id: texture_data.0,
+            size: texture_data.1,
         }
     }
 }
@@ -28,7 +28,7 @@ impl Into<SizedTexture> for TextureData {
 pub struct ImagesData(pub HashMap<String, TextureData>);
 
 /// Gets or loads a scaled down texture for the given image.
-pub fn get_or_load_trimmed<'a>(
+pub fn get_or_load_trimmed(
     ctx: &Context,
     image: &Handle<Image>,
     rect: Option<URect>,
@@ -39,11 +39,7 @@ pub fn get_or_load_trimmed<'a>(
         Some(p) => format!("{:?}:{:?}", p, rect),
         None => format!("{:?}:{:?}", image.id().untyped(), rect),
     };
-    if let Some(texture_id) = textures_data.0.get(&key) {
-        Some(texture_id.clone())
-    } else {
-        None
-    }
+    textures_data.0.get(&key).cloned()
     // let new_texture_info = {
     //     let (mut egui_user_textures, mut images) =
     //         match world.get_two_resources_mut::<bevy_egui::EguiUserTextures, Assets<Image>>() {
@@ -114,7 +110,7 @@ pub fn load_textures(
         let resized = image_gen.crop_imm(rect.min.x, rect.min.y, rect.width(), rect.height());
         let resized = image_texture_conversion::from_dynamic(resized, is_srgb);
         let resized_handle = images.add(resized);
-        let texture_id = egui_txt.add_image(resized_handle.clone());
+        let texture_id = egui_txt.add_image(EguiTextureHandle::Strong(resized_handle.clone()));
 
         bevy_log::warn!("ADDED {key}");
         textures_data.0.insert(
@@ -139,6 +135,7 @@ pub fn load_texture(
     mut egui_txt: ResMut<bevy_egui::EguiUserTextures>,
 ) {
     let Ok(mut egui_context) = q.single_mut() else {
+        bevy_log::warn!("NO CONTEXT");
         return;
     };
     let mut textures_data = egui_context
@@ -155,9 +152,11 @@ pub fn load_texture(
     };
 
     if textures_data.0.contains_key(&key) {
+        bevy_log::warn!("NO TEXTURE DATA");
         return;
     }
     let Some(image) = images.get(img.id()) else {
+        bevy_log::warn!("NO IMAGE");
         return;
     };
     if image
@@ -165,11 +164,12 @@ pub fn load_texture(
         .dimension
         .ne(&bevy_render::render_resource::TextureDimension::D2)
     {
+        bevy_log::warn!("WRONG DIMENSIONS");
         return;
     }
     let Some(rect) = rect else {
         let size = Vec2::new(image.width() as f32, image.height() as f32);
-        let texture_id = egui_txt.add_image(img.clone());
+        let texture_id = egui_txt.add_image(EguiTextureHandle::Strong(img.clone()));
         // let new_info = RescaledTextureInfo {
         //     base_image: img.clone(),
         //     scaled_image: img.clone(),
@@ -185,6 +185,10 @@ pub fn load_texture(
         return;
     };
     let Some((image_gen, is_srgb)) = image_texture_conversion::try_into_dynamic(image) else {
+        bevy_log::warn!(
+            "CANNOT CONVERT IMAGE: {:?}",
+            image.texture_descriptor.format
+        );
         return;
     };
 
@@ -193,7 +197,7 @@ pub fn load_texture(
 
     // let size = Vec2::new(resized.width() as f32, resized.height() as f32);
     let resized_handle = images.add(resized);
-    let texture_id = egui_txt.add_image(resized_handle.clone());
+    let texture_id = egui_txt.add_image(EguiTextureHandle::Strong(resized_handle.clone()));
 
     textures_data.0.insert(
         key,

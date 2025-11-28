@@ -1,18 +1,20 @@
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
+    hash,
 };
 
 use bevy_app::App;
 use bevy_color::LinearRgba;
-use bevy_ecs::name::Name;
+use bevy_ecs::{entity::Entity, name::Name};
 use bevy_math::{Vec2, Vec3};
 use bevy_reflect::{
-    attributes::CustomAttributes, prelude::ReflectDefault, Array, DynamicEnum, DynamicStruct,
-    DynamicTuple, DynamicVariant, Enum, FromType, List, PartialReflect, Reflect, ReflectMut,
-    Struct, Tuple, TupleStruct, TypeInfo, TypeRegistry, VariantInfo,
+    Array, DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, Enum, FromType, List,
+    PartialReflect, Reflect, ReflectMut, Struct, Tuple, TupleStruct, TypeInfo, TypeRegistry,
+    VariantInfo, attributes::CustomAttributes, prelude::ReflectDefault,
 };
-use egui::{Align, Color32, Layout, Margin, Response, RichText, WidgetText};
+use egui::{Align, Color32, Id, Layout, Margin, Response, RichText, Ui, WidgetText};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     button_group::{ButtonGroupElement, UiBuilderExt},
@@ -22,10 +24,15 @@ use crate::{
 pub mod attribute_provider;
 pub mod bevy_impl;
 pub mod button_group;
+pub mod config;
+pub mod hierarchy;
 pub mod image_texture_conversion;
 pub mod images;
 pub mod resource;
 pub mod std_impl;
+
+pub use bevy_egui;
+pub use egui;
 
 pub trait TooltipHelper {
     fn add_tooltip(self, text: Option<&str>, on_disabled_too: bool) -> Self;
@@ -55,10 +62,86 @@ pub trait Inspector: Reflect {
     ) -> bool;
 }
 
-type InspectorImplFn =
-    fn(&mut dyn Any, &mut egui::Ui, Option<&CustomAttributes>, egui::Id, &TypeRegistry) -> bool;
+#[derive(Serialize, Deserialize, Clone)]
+pub struct UndoerStorage<T: Default + Clone + PartialEq> {
+    pub undoer: egui::util::undoer::Undoer<T>,
+    counter: f64,
+    key: Id,
+}
 
+impl<T: Default + Clone + PartialEq + 'static> Default for UndoerStorage<T> {
+    fn default() -> Self {
+        Self {
+            undoer: egui::util::undoer::Undoer::default(),
+            counter: 0.0,
+            key: Id::new(""),
+        }
+    }
+}
+
+impl<T: Default + Clone + PartialEq + Send + Sync + 'static + Reflect> UndoerStorage<T> {
+    pub fn get_undoer(value: &T, ui: &Ui, id: impl hash::Hash) -> Self {
+        let this_id = Id::new(value.reflect_type_path()).with(id);
+        ui.data_mut(|d| {
+            let data = d.get_temp_mut_or_default::<UndoerStorage<T>>(this_id);
+            data.key = this_id;
+            data.counter += 0.1;
+            data.undoer.feed_state(data.counter, value);
+            data.clone()
+        })
+    }
+    pub fn try_undo(&mut self, ui: &mut Ui, value: &T) -> Option<T> {
+        if let Some(new_state) = self.undoer.undo(value) {
+            let new_state = new_state.to_owned();
+            self.save(ui);
+            Some(new_state)
+        } else {
+            None
+        }
+    }
+    pub fn try_redo(&mut self, ui: &mut Ui, value: &T) -> Option<T> {
+        if let Some(new_state) = self.undoer.redo(value) {
+            let new_state = new_state.to_owned();
+            self.save(ui);
+            Some(new_state)
+        } else {
+            None
+        }
+    }
+    pub fn save(&self, ui: &mut Ui) {
+        ui.data_mut(|d| d.insert_temp(self.key, self.clone()));
+    }
+
+    pub fn draw_ui(&mut self, ui: &mut Ui, value: &mut T) -> bool {
+        if ui
+            .add_enabled(self.undoer.has_undo(value), egui::Button::new("Undo"))
+            .clicked()
+        {
+            match self.try_undo(ui, value) {
+                Some(new_state) => {
+                    *value = new_state;
+                    true
+                }
+                None => false,
+            }
+        } else if ui
+            .add_enabled(self.undoer.has_redo(value), egui::Button::new("Redo"))
+            .clicked()
+        {
+            match self.try_redo(ui, value) {
+                Some(new_state) => {
+                    *value = new_state;
+                    true
+                }
+                None => false,
+            }
+        } else {
+            false
+        }
+    }
+}
 pub fn plugin(app: &mut App) {
+    app.add_plugins(config::config_plugin);
     app.register_type_data::<f32, InspectorImpl>();
     app.register_type_data::<f64, InspectorImpl>();
     app.register_type_data::<i8, InspectorImpl>();
@@ -78,9 +161,13 @@ pub fn plugin(app: &mut App) {
     app.register_type_data::<bevy_platform::time::Instant, InspectorImpl>();
     app.register_type_data::<LinearRgba, InspectorImpl>();
     app.register_type_data::<Name, InspectorImpl>();
+    app.register_type_data::<Entity, InspectorImpl>();
     app.register_type_data::<Vec2, InspectorImpl>();
     app.register_type_data::<Vec3, InspectorImpl>();
 }
+
+type InspectorImplFn =
+    fn(&mut dyn Any, &mut egui::Ui, Option<&CustomAttributes>, egui::Id, &TypeRegistry) -> bool;
 
 #[derive(Clone)]
 pub struct InspectorImpl {
@@ -144,7 +231,6 @@ pub fn show(
                 egui::Label::new(WidgetText::Text(value.reflect_type_path().to_string()).code())
                     .selectable(false),
             );
-            // ui.label("unsupported");
             false
         }
     }
@@ -264,7 +350,7 @@ fn show_array(
         });
     changed
 }
-fn snake_to_title(s: &str) -> String {
+pub fn snake_to_title(s: &str) -> String {
     s.split('_')
         .map(|word| {
             let mut chars = word.chars();
@@ -368,6 +454,7 @@ pub fn show_struct(
                 let Some(field_info) = type_info.field_at(i) else {
                     continue;
                 };
+
                 let Some(field) = value.field_at_mut(i) else {
                     continue;
                 };
@@ -388,12 +475,15 @@ pub fn show_struct(
                             .add_tooltip(field_info.docs(), true);
                         });
                     });
-                ui.with_layout(
-                    Layout::top_down(Align::Min).with_cross_justify(true),
-                    |ui| {
-                        changed |= show(type_reg, ui, id.with(field_info.name()), field, None);
-                    },
-                );
+                ui.with_layout(Layout::top_down(Align::Min).with_main_justify(true), |ui| {
+                    changed |= show(
+                        type_reg,
+                        ui,
+                        id.with(field_info.name()),
+                        field,
+                        Some(field_info.custom_attributes()),
+                    );
+                });
                 ui.end_row();
             }
         });
@@ -664,11 +754,12 @@ pub fn show_enum(
                     },
                 );
             });
-    } else if all_unit_variants(type_info) && type_info.variant_len() < 4 {
+    } else if all_unit_variants(type_info) && type_info.variant_len() < 3 {
         ui.with_layout(
             Layout::top_down(Align::Min).with_cross_justify(true),
             |ui| {
-                let width = (ui.available_width() / type_info.variant_len() as f32 - 1.0).max(10.0);
+                let width =
+                    (ui.available_width() / type_info.variant_len() as f32 - 20.0).max(10.0);
                 ui.btn_frame().show(ui, |ui| {
                     ui.scope_builder(ui.btn_frame_ui(), |ui| {
                         let spacing = ui.spacing().item_spacing;

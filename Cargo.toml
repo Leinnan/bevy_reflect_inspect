@@ -5,41 +5,36 @@ authors = ["Piotr Siuszko"]
 keywords = ["bevy", "egui"]
 description = "Bevy egui helper"
 license = "MIT"
-edition = "2021"
+edition = "2024"
 
 [features]
 documentation = ["bevy_reflect/documentation"]
-default = ["documentation",
-"bevy_image",
-"bevy_render"]
+default = ["documentation", "bevy_image", "bevy_render"]
 bevy_render = ["dep:bevy_render", "bevy_egui/render"]
 
 [dependencies]
 bytemuck = "1.16.0"
-bevy_image = { version = "0.16.0", optional = true }
-bevy_render = { version = "0.16.0", optional = true }
+bevy_image = { version = "0.17.0", optional = true }
+bevy_render = { version = "0.17.0", optional = true }
 image = { version = "0.25", default-features = false }
-serde = { version = "1" }
-serde_json = "1"
-inline_tweak = "1"
-egui_extras = { version = "0.32" }
-egui = {version = "0.32", features = ["serde"]}
-bevy_egui = "0.36"
+serde = {workspace = true}
+inline_tweak = { workspace = true }
+egui_extras = { version = "0.33" }
+egui = {version = "0.33", features = ["serde"]}
+bevy_egui = {version = "0.38", default-features = false, features = ["default_fonts", "render", "bevy_ui", "picking"]}
 disqualified = "1.0.0"
-bevy_app = { version = "0.16.0" }
-bevy_asset = { version = "0.16.0" }
-bevy_color = { version = "0.16.0" }
-bevy_platform = { version = "0.16.0" }
-#bevy_core = { version = "0.16.0" }
-bevy_ecs = { version = "0.16.0" }
-#bevy_hierarchy = { version = "0.16.0" }
-bevy_log = { version = "0.16.0" }
-bevy_math = { version = "0.16.0" }
-bevy_reflect = { version = "0.16.0" }
-bevy_state = { version = "0.16.0" }
-bevy_time = { version = "0.16.0" }
-bevy_utils = { version = "0.16.0" }
-bevy_window = { version = "0.16.0" }
+bevy_app = { version = "0.17.0" }
+bevy_ecs = { version = "0.17.0" }
+bevy_math = { version = "0.17.0" }
+bevy_reflect = { version = "0.17.0" }
+bevy_asset = { version = "0.17.0" }
+bevy_color = { version = "0.17.0" }
+bevy_platform = { version = "0.17.0" }
+bevy_log = { version = "0.17.0" }
+bevy_state = { version = "0.17.0" }
+bevy_time = { version = "0.17.0" }
+bevy_utils = { version = "0.17.0" }
+bevy_window = { version = "0.17.0" }
 
-[dev-dependencies]
-bevy = { version = "0.16.0" }
+# [dev-dependencies]
+# bevy = { version = "0.17.0" }
