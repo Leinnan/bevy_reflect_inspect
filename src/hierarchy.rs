@@ -2,11 +2,14 @@ use bevy_app::{Plugin, PostStartup, Update};
 use bevy_ecs::{
     component::{Component, ComponentId},
     entity::{ContainsEntity, Entity},
+    entity_disabling::Disabled,
     hierarchy::Children,
+    lifecycle::RemovedComponents,
     name::Name,
     prelude::ChildOf,
-    query::{Added, Changed, Or, Spawned, With},
+    query::{Added, Allow, Changed, Or, Spawned, With},
     reflect::AppTypeRegistry,
+    relationship::RelationshipSourceCollection,
     resource::Resource,
     schedule::{
         common_conditions::resource_changed, BoxedCondition, IntoScheduleConfigs, SystemCondition,
@@ -15,6 +18,7 @@ use bevy_ecs::{
     world::{EntityMut, EntityRef, FromWorld, World},
 };
 use bevy_egui::{EguiContext, EguiPrimaryContextPass, PrimaryEguiContext};
+use bevy_log::warn;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{GetTypeRegistration, Reflect, ReflectFromPtr};
 use egui::{Id, Layout, RichText, Sense, TextBuffer, Ui, Vec2};
@@ -60,8 +64,9 @@ impl Plugin for HierarchyPlugin {
             (
                 Hierarchy::remove_not_existing,
                 Hierarchy::add_just_spawned,
+                Hierarchy::update_removed,
                 Hierarchy::update_changed,
-                Hierarchy::update_existing_fields
+                Hierarchy::update_fields_visibility
                     .run_if(resource_changed::<HierarchyInspectorSettings>),
             ),
         );
@@ -79,6 +84,7 @@ pub struct Hierarchy {
     pub entries: HashMap<Entity, Entry>,
     pub matching_entries: usize,
     visible_entries: Vec<Entity>,
+    pub show_disabled: bool,
 }
 
 #[derive(Clone, Resource)]
@@ -130,20 +136,23 @@ impl Hierarchy {
     }
 
     pub fn count_visible_entries(&mut self) {
+        let show_disabled = self.show_disabled;
         self.visible_entries.clear();
         let mut root_entries = vec![];
         for e in self.entries.values() {
             if e.parent.is_some() {
                 continue;
             }
-            if e.filter_match == FilterMatch::NoMatch {
+            if e.filter_match == FilterMatch::NoMatch
+                || !show_disabled && e.filter_match == FilterMatch::Disabled
+            {
                 continue;
             }
             root_entries.push((e.id, e.spawn_tick));
         }
         root_entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         for (id, _) in root_entries {
-            Self::add_visible_children(&self.entries, id, &mut self.visible_entries);
+            Self::add_visible_children(&self.entries, id, &mut self.visible_entries, show_disabled);
         }
     }
 
@@ -151,19 +160,22 @@ impl Hierarchy {
         entries: &HashMap<Entity, Entry>,
         parent_id: Entity,
         target: &mut Vec<Entity>,
+        show_disabled: bool,
     ) {
         let Some(e) = entries.get(&parent_id) else {
             return;
         };
-        if e.filter_match == FilterMatch::NoMatch {
+        if e.filter_match == FilterMatch::NoMatch
+            || !show_disabled && e.filter_match == FilterMatch::Disabled
+        {
             return;
         }
         target.push(e.id);
         if !e.expanded {
             return;
         }
-        for c in e.childrens.iter() {
-            Self::add_visible_children(entries, *c, target);
+        for c in e.children.iter() {
+            Self::add_visible_children(entries, c, target, show_disabled);
         }
     }
 
@@ -208,6 +220,16 @@ pub struct HierarchyInspectorSettings {
 }
 
 impl HierarchyInspectorSettings {
+    #[inline]
+    pub fn get_filter_status(&self, entity_ref: &EntityRef) -> FilterMatch {
+        if entity_ref.contains::<Disabled>() {
+            FilterMatch::Disabled
+        } else if self.filter.match_filter(&entity_ref) {
+            FilterMatch::Match
+        } else {
+            FilterMatch::NoMatch
+        }
+    }
     pub fn add_type<T: GetTypeRegistration + Component>(world: &mut World) {
         let component_id = world.component_id::<T>();
         let component_id = component_id.unwrap_or(world.register_component::<T>());
@@ -360,34 +382,52 @@ pub enum FilterMatch {
     Match,
     MatchInChild,
     NoMatch,
+    Disabled,
 }
 
 impl Hierarchy {
-    fn update_existing_fields(
+    // fn update_existing_fields(
+    //     mut entries: ResMut<Hierarchy>,
+    //     mappings: Res<NameMappings>,
+    //     settings: Res<HierarchyInspectorSettings>,
+    //     q: Query<EntityRef, Allow<Disabled>>,
+    //     ticks: SystemChangeTick,
+    //     mut last_run: Local<Tick>,
+    // ) {
+    //     let this_run = ticks.this_run();
+    //     let mut recount = false;
+    //     for entry in entries.entries.values_mut() {
+    //         let Ok(entity_ref) = q.get(entry.id) else {
+    //             continue;
+    //         };
+    //         if entity_ref.archetype().components().iter().any(|c| {
+    //             entity_ref
+    //                 .get_change_ticks_by_id(*c)
+    //                 .is_some_and(|change| change.is_changed(*last_run, this_run))
+    //         }) {
+    //             entry.update(&entity_ref, &settings, &mappings);
+    //             recount = true;
+    //         }
+    //     }
+    //     if recount {
+    //         entries.recount();
+    //     }
+    //     *last_run = this_run;
+    // }
+    fn update_fields_visibility(
         mut entries: ResMut<Hierarchy>,
         settings: Res<HierarchyInspectorSettings>,
-        q: Query<EntityRef>,
+        q: Query<EntityRef, Allow<Disabled>>,
     ) {
-        let mut recount = false;
         for entry in entries.entries.values_mut() {
             let Ok(entity_ref) = q.get(entry.id) else {
                 continue;
             };
-            let filter_match = if settings.filter.match_filter(&entity_ref) {
-                FilterMatch::Match
-            } else {
-                FilterMatch::NoMatch
-            };
-            if &filter_match != &entry.filter_match {
-                entry.filter_match = filter_match;
-                recount = true;
-            }
+            entry.filter_match = settings.get_filter_status(&entity_ref);
         }
-        if recount {
-            entries.recount();
-        }
+        entries.recount();
     }
-    fn remove_not_existing(mut entries: ResMut<Hierarchy>, q: Query<()>) {
+    fn remove_not_existing(mut entries: ResMut<Hierarchy>, q: Query<(), Allow<Disabled>>) {
         let length = entries.entries.len();
         entries.entries.retain(|k, _| q.contains(*k));
         if length != entries.entries.len() {
@@ -396,7 +436,7 @@ impl Hierarchy {
     }
     fn add_just_spawned(
         mut entries: ResMut<Hierarchy>,
-        q: Query<EntityRef, Spawned>,
+        q: Query<EntityRef, (Spawned, Allow<Disabled>)>,
         mappings: Res<NameMappings>,
         settings: Res<HierarchyInspectorSettings>,
     ) {
@@ -410,12 +450,8 @@ impl Hierarchy {
                 .entries
                 .get(&entity)
                 .map_or(false, |entry| entry.expanded);
-            let filter_match = if settings.filter.match_filter(&entity_ref) {
-                FilterMatch::Match
-            } else {
-                FilterMatch::NoMatch
-            };
-            let childrens = match entity_ref.get::<Children>() {
+            let filter_match = settings.get_filter_status(&entity_ref);
+            let children = match entity_ref.get::<Children>() {
                 Some(c) => c.iter().cloned().collect(),
                 None => Vec::new(),
             };
@@ -429,9 +465,56 @@ impl Hierarchy {
                     expanded,
                     filter_match,
                     spawn_tick: entity_ref.spawn_tick().get(),
-                    childrens,
+                    children,
                 },
             );
+        }
+        entries.recount();
+    }
+    fn update_removed(
+        q: Query<EntityRef, Allow<Disabled>>,
+        mut removed: RemovedComponents<Disabled>,
+        mappings: Res<NameMappings>,
+        settings: Res<HierarchyInspectorSettings>,
+        mut entries: ResMut<Hierarchy>,
+    ) {
+        if removed.is_empty() {
+            return;
+        }
+        for entity in removed.read() {
+            let Ok(entity_ref) = q.get(entity) else {
+                continue;
+            };
+
+            let entity = entity_ref.id();
+            let Some(entry) = entries.entries.get_mut(&entity) else {
+                continue;
+            };
+            entry.update(&entity_ref, &settings, &mappings);
+            // let name = mappings.get_name(&entity_ref);
+            // let expanded = entries
+            //     .entries
+            //     .get(&entity)
+            //     .map_or(false, |entry| entry.expanded);
+            // let filter_match = settings.get_filter_status(&entity_ref);
+            // let childrens = match entity_ref.get::<Children>() {
+            //     Some(c) => c.iter().cloned().collect(),
+            //     None => Vec::new(),
+            // };
+            // let parent = entity_ref.get::<ChildOf>().map(|p| p.0);
+
+            // entries.entries.insert(
+            //     entity,
+            //     Entry {
+            //         id: entity,
+            //         name,
+            //         parent,
+            //         expanded,
+            //         filter_match,
+            //         spawn_tick: entity_ref.spawn_tick().get(),
+            //         childrens,
+            //     },
+            // );
         }
         entries.recount();
     }
@@ -441,12 +524,16 @@ impl Hierarchy {
         mut entries: ResMut<Hierarchy>,
         q: Query<
             EntityRef,
-            Or<(
-                Changed<ChildOf>,
-                Changed<Children>,
-                Added<ChildOf>,
-                Added<Children>,
-            )>,
+            (
+                Or<(
+                    Changed<ChildOf>,
+                    Changed<Children>,
+                    Added<ChildOf>,
+                    Added<Children>,
+                    Added<Disabled>,
+                )>,
+                Allow<Disabled>,
+            ),
         >,
     ) {
         if q.is_empty() {
@@ -454,34 +541,10 @@ impl Hierarchy {
         }
         for entity_ref in q.iter() {
             let entity = entity_ref.id();
-            let name = mappings.get_name(&entity_ref);
-            let expanded = entries
-                .entries
-                .get(&entity)
-                .map_or(false, |entry| entry.expanded);
-            let filter_match = if settings.filter.match_filter(&entity_ref) {
-                FilterMatch::Match
-            } else {
-                FilterMatch::NoMatch
+            let Some(entry) = entries.entries.get_mut(&entity) else {
+                continue;
             };
-            let childrens = match entity_ref.get::<Children>() {
-                Some(c) => c.iter().cloned().collect(),
-                None => Vec::new(),
-            };
-            let parent = entity_ref.get::<ChildOf>().map(|p| p.0);
-
-            entries.entries.insert(
-                entity,
-                Entry {
-                    id: entity,
-                    name,
-                    parent,
-                    expanded,
-                    filter_match,
-                    spawn_tick: entity_ref.spawn_tick().get(),
-                    childrens,
-                },
-            );
+            entry.update(&entity_ref, &settings, &mappings);
         }
         entries.recount();
     }
@@ -495,12 +558,36 @@ pub struct Entry {
     pub expanded: bool,
     pub filter_match: FilterMatch,
     pub spawn_tick: u32,
-    pub childrens: Vec<Entity>,
+    pub children: Vec<Entity>,
 }
 
 impl Entry {
+    #[inline]
+    pub fn is_disabled(&self) -> bool {
+        self.filter_match == FilterMatch::Disabled
+    }
+    #[inline]
     pub fn has_childern(&self) -> bool {
-        !self.childrens.is_empty()
+        !self.children.is_empty()
+    }
+
+    #[inline]
+    fn update(
+        &mut self,
+        entity_ref: &EntityRef<'_>,
+        settings: &HierarchyInspectorSettings,
+        name_mappings: &NameMappings,
+    ) {
+        self.filter_match = settings.get_filter_status(entity_ref);
+        self.name = name_mappings.get_name(entity_ref);
+        self.parent = entity_ref.get::<ChildOf>().map(|child_of| child_of.0);
+        match entity_ref.get::<Children>() {
+            Some(c) => {
+                self.children.clear();
+                self.children.extend_from_iter(c.iter().copied());
+            }
+            None => self.children.clear(),
+        };
     }
 }
 
@@ -725,59 +812,73 @@ pub fn hierarchy_window(
         .min_height(150.0)
         .min_width(200.0)
         .hscroll(true)
-        .vscroll(true)
+        .vscroll(false)
         .show(egui_context.get_mut(), |ui| {
-            ui.with_layout(Layout::top_down_justified(egui::Align::Min), |ui| {
-                let filter_text = settings.filter.text.clone();
-                ui.menu_button(filter_text, |ui| {
-                    egui::Grid::new("filter_grid")
-                        .num_columns(3)
-                        .spacing(Vec2::new(0.0, 10.0))
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for (cid, id) in &settings.filter.options.clone() {
-                                ui.label(id.as_str());
-                                if ui
-                                    .add_enabled(
-                                        true,
-                                        egui::Button::selectable(
-                                            settings.filter.with.contains(cid),
-                                            "With",
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    settings.filter.toggle_with(*cid);
+            ui.with_layout(
+                Layout::bottom_up(egui::Align::Min).with_cross_justify(true),
+                |ui| {
+                    let filter_text = settings.filter.text.clone();
+                    ui.menu_button(filter_text, |ui| {
+                        if ui
+                            .toggle_value(
+                                &mut hierarchy.show_disabled,
+                                egui::RichText::new("Show Disabled Entities"),
+                            )
+                            .on_hover_text(
+                                "When enabled it will show disabled entities in the hierarchy view",
+                            )
+                            .clicked()
+                        {
+                            hierarchy.recount();
+                        }
+                        egui::Grid::new("filter_grid")
+                            .num_columns(3)
+                            .spacing(Vec2::new(0.0, 10.0))
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for (cid, id) in &settings.filter.options.clone() {
+                                    ui.label(id.as_str());
+                                    if ui
+                                        .add_enabled(
+                                            true,
+                                            egui::Button::selectable(
+                                                settings.filter.with.contains(cid),
+                                                "With",
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        settings.filter.toggle_with(*cid);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            true,
+                                            egui::Button::selectable(
+                                                settings.filter.without.contains(cid),
+                                                "Without",
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        settings.filter.toggle_without(*cid);
+                                    }
+                                    ui.end_row();
                                 }
-                                if ui
-                                    .add_enabled(
-                                        true,
-                                        egui::Button::selectable(
-                                            settings.filter.without.contains(cid),
-                                            "Without",
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    settings.filter.toggle_without(*cid);
-                                }
-                                ui.end_row();
-                            }
-                        });
-                    if settings.filter.has_any() && ui.button("Reset").clicked() {
-                        settings.filter.reset();
-                    }
-                });
-                if hierarchy.entries.len() != hierarchy.matching_entries {
+                            });
+                        if settings.filter.has_any() && ui.button("Reset").clicked() {
+                            settings.filter.reset();
+                        }
+                    });
+                    ui.separator();
                     ui.label(format!(
                         "{} out of {} matching entities",
                         hierarchy.matching_entries,
                         hierarchy.entries.len()
                     ));
-                }
-                ui.add_space(10.0);
-                hierarchy_action = draw_hierarchy(ui, &hierarchy, active_entity);
-            });
+                    ui.add_space(10.0);
+                    hierarchy_action = draw_hierarchy(ui, &hierarchy, active_entity);
+                },
+            );
         });
     if let Some(entity) = hierarchy_action.get_entity_if_select_action() {
         commands.run_system_cached_with(build_preview_window, entity);
@@ -789,63 +890,64 @@ fn build_preview_window(In(entity): In<Entity>, world: &mut World) {
     world.remove_resource::<EntityInspector>();
     let type_registry = world.resource::<AppTypeRegistry>().0.clone();
     let type_registry = type_registry.read();
-    let Some(name) = world
+    let name = world
         .resource::<Hierarchy>()
         .entries
         .get(&entity)
         .map(|e| format!("{} Inspector", e.name))
-    else {
-        return;
+        .unwrap_or("Inspector".to_string());
+    let entry = match world.get_entity(entity) {
+        Ok(e) => e,
+        Err(_) => {
+            return;
+        }
     };
-    let components_preview = if let Ok(entry) = world.get_entity(entity) {
-        entry
-            .archetype()
-            .components()
-            .iter()
-            .flat_map(|c| {
-                let Some(component_info) = world.components().get_info(*c) else {
-                    return None;
-                };
-                let Some(type_id) = component_info.type_id() else {
-                    return Some(ComponentPreview::Basic(
-                        disqualified::ShortName(component_info.name().trim()).to_string(),
-                        "No type Id in component info".to_string(),
-                    ));
-                };
-                let Some(registration) = type_registry.get(type_id) else {
-                    return Some(ComponentPreview::Basic(
-                        disqualified::ShortName(component_info.name().trim()).to_string(),
-                        "Unknown Type".to_string(),
-                    ));
-                };
-                let Some(reflect_from_ptr) = registration.data::<ReflectFromPtr>() else {
-                    return Some(ComponentPreview::Basic(
-                        registration.type_info().ty().short_path().to_string(),
-                        "Missing ReflectFromPtr".to_string(),
-                    ));
-                };
-                let full_name = registration.type_info().ty().path().to_string();
-                let short = registration.type_info().ty().short_path().to_string();
-                let docs = registration.type_info().docs().map(|docs| docs.to_string());
-                Some(ComponentPreview::Complete(
-                    *c,
-                    type_id,
-                    component_info.layout().size(),
-                    full_name,
-                    reflect_from_ptr.clone(),
-                    short,
-                    docs,
-                ))
-            })
-            .collect::<Vec<_>>()
-    } else {
-        return;
-    };
+    let components_preview = entry
+        .archetype()
+        .components()
+        .iter()
+        .flat_map(|c| {
+            let Some(component_info) = world.components().get_info(*c) else {
+                return None;
+            };
+            let Some(type_id) = component_info.type_id() else {
+                return Some(ComponentPreview::Basic(
+                    disqualified::ShortName(component_info.name().trim()).to_string(),
+                    "No type Id in component info".to_string(),
+                ));
+            };
+            let Some(registration) = type_registry.get(type_id) else {
+                return Some(ComponentPreview::Basic(
+                    disqualified::ShortName(component_info.name().trim()).to_string(),
+                    "Unknown Type".to_string(),
+                ));
+            };
+            let Some(reflect_from_ptr) = registration.data::<ReflectFromPtr>() else {
+                return Some(ComponentPreview::Basic(
+                    registration.type_info().ty().short_path().to_string(),
+                    "Missing ReflectFromPtr".to_string(),
+                ));
+            };
+            let full_name = registration.type_info().ty().path().to_string();
+            let short = registration.type_info().ty().short_path().to_string();
+            let docs = registration.type_info().docs().map(|docs| docs.to_string());
+            Some(ComponentPreview::Complete(
+                *c,
+                type_id,
+                component_info.layout().size(),
+                full_name,
+                reflect_from_ptr.clone(),
+                short,
+                docs,
+            ))
+        })
+        .collect::<Vec<_>>();
     let egui_context = world
         .query_filtered::<&mut EguiContext, With<PrimaryEguiContext>>()
         .single(world);
 
     let Ok(egui_context) = egui_context else {
+        warn!("No EguiContext found");
         return;
     };
     let egui_context = egui_context.clone();
@@ -874,7 +976,7 @@ pub enum ComponentPreview {
 pub fn hierarchy_preview_window(
     entity_inspector: Option<ResMut<EntityInspector>>,
     registry: Res<AppTypeRegistry>,
-    mut q: Query<EntityMut>,
+    mut q: Query<EntityMut, Allow<Disabled>>,
 ) {
     let Some(mut entity_inspector) = entity_inspector else {
         return;
@@ -976,7 +1078,7 @@ pub fn hierarchy_preview_window_old(world: &mut World) {
         .id("HierarchyPreview".into())
         .min_height(150.0)
         .min_width(200.0)
-        .vscroll(true)
+        .vscroll(false)
         .hscroll(true)
         .show(egui_context.get_mut(), |ui| {
             ui.with_layout(Layout::top_down_justified(egui::Align::Min), |ui| {
@@ -1090,8 +1192,11 @@ fn draw_hierarchy(
     table.body(|body| {
         body.rows(row_height, hierarchy.visible_entries.len(), |mut row| {
             let entity = hierarchy.visible_entries[row.index()];
+
+            let is_active = active_entry.is_some_and(|e| e.eq(&entity));
+            row.set_selected(is_active);
             row.col(|ui| {
-                let new_response = draw_entry_single(ui, entity, hierarchy, active_entry);
+                let new_response = draw_entry_single(ui, entity, hierarchy, is_active);
                 if new_response.is_some() {
                     response = new_response;
                 }
@@ -1100,14 +1205,10 @@ fn draw_hierarchy(
                 return;
             }
 
-            let Some(entry) = hierarchy.entries.get(&entity) else {
-                return;
-            };
-
             if row.response().double_clicked() {
-                response = HierarchyAction::ToggleExpanded(entry.id);
+                response = HierarchyAction::ToggleExpanded(entity);
             } else if row.response().clicked() {
-                response = HierarchyAction::Select(entry.id);
+                response = HierarchyAction::Select(entity);
             }
         });
     });
@@ -1117,18 +1218,20 @@ fn draw_entry_single(
     ui: &mut Ui,
     ent: Entity,
     hierarchy: &Hierarchy,
-    active_entry: Option<Entity>,
+    is_active: bool,
 ) -> HierarchyAction {
     let depth = hierarchy.get_depth(ent, 0);
     let Some(entry) = hierarchy.entries.get(&ent) else {
         return HierarchyAction::None;
     };
-    let is_active = active_entry.is_some_and(|e| e.eq(&entry.id));
-    let color = if is_active {
+    let mut color = if is_active {
         ui.style().visuals.strong_text_color()
     } else {
         ui.style().visuals.text_color()
     };
+    if entry.is_disabled() {
+        color = ui.style().visuals.disable(color);
+    }
     let base_height = ui.available_height() / 1.5;
 
     let (id, rect) = ui.allocate_space(Vec2::new(base_height, base_height));

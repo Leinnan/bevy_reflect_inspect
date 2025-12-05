@@ -9,7 +9,9 @@ edition = "2024"
 
 [features]
 documentation = ["bevy_reflect/documentation"]
-default = ["documentation", "bevy_image", "bevy_render"]
+default = ["documentation",
+"bevy_image",
+"bevy_render"]
 bevy_render = ["dep:bevy_render", "bevy_egui/render"]
 
 [dependencies]
@@ -37,4 +39,4 @@ bevy_utils = { version = "0.17.0" }
 bevy_window = { version = "0.17.0" }
 
 # [dev-dependencies]
-# bevy = { version = "0.17.0" }
+# bevy = { version = "0.16.0" }

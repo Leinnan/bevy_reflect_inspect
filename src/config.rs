@@ -6,8 +6,8 @@ use bevy_ecs::{
     query::Added,
     resource::Resource,
     schedule::{
-        common_conditions::{any_match_filter, resource_exists_and_changed},
         IntoScheduleConfigs, SystemCondition,
+        common_conditions::{any_match_filter, resource_exists_and_changed},
     },
     system::{Query, Res},
 };

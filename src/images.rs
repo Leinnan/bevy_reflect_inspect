@@ -7,7 +7,7 @@ use bevy_egui::{EguiContext, EguiTextureHandle, PrimaryEguiContext};
 use bevy_image::{Image, TextureAtlasLayout};
 use bevy_math::URect;
 use bevy_platform::collections::HashMap;
-use egui::{load::SizedTexture, Context, TextureId, Vec2};
+use egui::{Context, TextureId, Vec2, load::SizedTexture};
 use serde::{Deserialize, Serialize};
 
 use crate::image_texture_conversion;

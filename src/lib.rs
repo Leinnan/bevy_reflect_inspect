@@ -2,6 +2,7 @@ use std::{
     any::{Any, TypeId},
     borrow::Cow,
     hash,
+    num::{NonZeroU16, NonZeroU32, NonZeroU64},
 };
 
 use bevy_app::App;
@@ -154,6 +155,9 @@ pub fn plugin(app: &mut App) {
     app.register_type_data::<u64, InspectorImpl>();
     app.register_type_data::<isize, InspectorImpl>();
     app.register_type_data::<usize, InspectorImpl>();
+    app.register_type_data::<NonZeroU16, InspectorImpl>();
+    app.register_type_data::<NonZeroU32, InspectorImpl>();
+    app.register_type_data::<NonZeroU64, InspectorImpl>();
     app.register_type_data::<String, InspectorImpl>();
     app.register_type_data::<Cow<str>, InspectorImpl>();
     app.register_type_data::<bool, InspectorImpl>();
@@ -223,7 +227,6 @@ pub fn show(
         ReflectMut::Enum(enum_value) => show_enum(type_reg, ui, id, enum_value),
         ReflectMut::Opaque(partial_reflect) => {
             ui.heading(partial_reflect.reflect_type_path());
-
             false
         }
         _ => {

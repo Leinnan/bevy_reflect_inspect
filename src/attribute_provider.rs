@@ -1,4 +1,4 @@
-use bevy_reflect::{attributes::CustomAttributes, NamedField};
+use bevy_reflect::{NamedField, attributes::CustomAttributes};
 
 pub trait AttributeProvider: std::any::Any {
     fn ext_get_attribute_by_id(

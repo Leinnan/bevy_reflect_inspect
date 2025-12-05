@@ -1,8 +1,12 @@
-use std::{borrow::Cow, ops::RangeInclusive};
+use std::{
+    borrow::Cow,
+    num::{NonZeroU16, NonZeroU32, NonZeroU64},
+    ops::RangeInclusive,
+};
 
-use bevy_reflect::{attributes::CustomAttributes, Reflect};
+use bevy_reflect::{Reflect, attributes::CustomAttributes};
 
-use crate::{attribute_provider::AttributeProvider, Inspector};
+use crate::{Inspector, attribute_provider::AttributeProvider};
 
 pub trait Num: egui::emath::Numeric {
     fn min_value() -> Self;
@@ -23,8 +27,10 @@ macro_rules! impl_num {
         )*
     };
 }
-impl_num!(f32, f64, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
-
+impl_num!(
+    f32, f64, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize, NonZeroU16, NonZeroU32,
+    NonZeroU64
+);
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct NumberOptions<T> {
